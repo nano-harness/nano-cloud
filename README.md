@@ -2,7 +2,7 @@
 
 [中文](./README.zh-CN.md)
 
-[![Go](https://img.shields.io/badge/Go-1.24+-00ADD8?logo=go)](https://golang.org)
+[![Go](https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go)](https://golang.org)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Docker](https://img.shields.io/badge/Docker-24.0+-2496ED?logo=docker)](https://docker.com)
 
@@ -10,7 +10,20 @@
 >
 > Part of the [nano series](https://nano-harness.github.io) — [nano-symphony](https://github.com/nano-harness/nano-symphony) · [nano-agent](https://github.com/nano-harness/nano-agent) · [nano-cloud](https://github.com/nano-harness/nano-cloud). Pairs with the [harness-101](https://nano-harness.github.io) course.
 
-Nano Cloud is the Gateway + Worker backend for the **Nano Agent** ecosystem. It lets agents execute tasks remotely in isolated Docker runtimes.
+Nano Cloud is the Gateway + Worker backend for the **Nano Agent** ecosystem. The Gateway dispatches runs and serves the Console; Workers connect to it and start isolated Docker runtime containers.
+
+## Quick Start
+
+Install Docker and Docker Compose, keep `nano-agent` in a sibling `../nano-agent` checkout, then run:
+
+```bash
+git clone https://github.com/nano-harness/nano-agent.git ../nano-agent
+make quickstart
+```
+
+The wizard configures `.env`, builds the required runtime images when possible, and starts Gateway + Worker. For the local default, open [http://localhost:8081/console](http://localhost:8081/console), sign in with the local-only `dev-token`, approve the Worker's short code, and create a test run. Use a different token for any non-local deployment.
+
+See [setup wizard details](#3-minute-quick-start), [remote Gateway mode](#remote-gateway-mode), or [troubleshooting](#troubleshooting).
 
 ```mermaid
 graph TD
@@ -28,7 +41,7 @@ graph TD
 
 ## Security hardening
 
-> New in this workspace (no CHANGELOG.md in this repo): the Worker config gains an optional `container_runtime` key (e.g. `runsc` for gVisor) that starts agent containers with `docker run --runtime=<value>`.
+The Worker config supports an optional `container_runtime` key (for example, `runsc` for gVisor) that starts agent containers with `docker run --runtime=<value>`.
 
 For untrusted, model-generated code you can run agent containers under gVisor (`runsc`) instead of runc, and restrict egress per run with network policies (`none` / `allowlist` / `all`) enforced by the `net-policy-proxy` sidecar. See [`docs/SECURITY-HARDENING.md`](docs/SECURITY-HARDENING.md) ([中文](docs/SECURITY-HARDENING.zh-CN.md)) for the isolation selection matrix by threat tier, the full network policy matrix, credential guidance, and how it layers with nano-agent's bwrap/sandbox-exec sandbox.
 

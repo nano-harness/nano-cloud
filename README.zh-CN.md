@@ -4,7 +4,20 @@
 
 > [nano 系列](https://nano-harness.github.io)的一部分 —— agent 循环与 harness 工程的最小实现：[nano-symphony](https://github.com/nano-harness/nano-symphony) · [nano-agent](https://github.com/nano-harness/nano-agent) · [nano-cloud](https://github.com/nano-harness/nano-cloud)。与 [harness-101](https://nano-harness.github.io) 课程配套。
 
-Nano Cloud 是 **Nano Agent** 生态的 Gateway + Worker 后端，让 agent 能够在隔离的 Docker runtime 中远程执行任务。
+Nano Cloud 是 **Nano Agent** 生态的 Gateway + Worker 后端。Gateway 负责 run 调度和 Console，Worker 连接 Gateway 并启动隔离的 Docker runtime 容器。
+
+## 快速开始
+
+安装 Docker 和 Docker Compose，将 `nano-agent` 检出到同级 `../nano-agent` 目录，然后运行：
+
+```bash
+git clone https://github.com/nano-harness/nano-agent.git ../nano-agent
+make quickstart
+```
+
+向导会配置 `.env`、尽可能构建所需 runtime 镜像，并启动 Gateway + Worker。本地默认配置下，打开 [http://localhost:8081/console](http://localhost:8081/console)，使用仅限本地默认环境的 `dev-token` 登录，批准 Worker 短码并创建测试 run。任何非本地部署都应使用其他 token。
+
+详见[启动向导说明](#三分钟快速开始)、[远程 Gateway 模式](#远程-gateway-模式)或[故障排查](#故障排查)。
 
 ```mermaid
 graph TD
@@ -22,7 +35,7 @@ graph TD
 
 ## 安全加固
 
-> 本工作区新增（本仓库无 CHANGELOG.md，在此简注）：Worker 配置新增可选的 `container_runtime` 键（例如 gVisor 的 `runsc`），agent 容器将以 `docker run --runtime=<值>` 启动。
+Worker 配置支持可选的 `container_runtime` 键（例如 gVisor 的 `runsc`），agent 容器将以 `docker run --runtime=<值>` 启动。
 
 对于不可信的、模型生成的代码，可以让 agent 容器运行在 gVisor（`runsc`）而非 runc 之上，并按 run 用网络策略（`none` / `allowlist` / `all`，由 `net-policy-proxy` sidecar 强制执行）限制出站。按威胁层级划分的隔离选型矩阵、完整网络策略矩阵、凭据建议以及与 nano-agent bwrap/sandbox-exec 沙箱的分层关系见 [`docs/SECURITY-HARDENING.zh-CN.md`](docs/SECURITY-HARDENING.zh-CN.md)（[English](docs/SECURITY-HARDENING.md)）。
 
