@@ -28,6 +28,8 @@ type BootstrapConfig struct { //nolint:revive
 	LogRoot           string
 	Labels            []string
 	WorkerID          string
+	EnvPassthrough    []string
+	Runtimes          map[string]RuntimeConfig
 }
 
 type bootstrapState struct {
@@ -205,6 +207,7 @@ func BootstrapFromRemote(ctx context.Context, boot BootstrapConfig) (*Config, er
 
 				var statusResp struct {
 					Status      string `json:"status"`
+					WorkerID    string `json:"worker_id"`
 					WorkerToken string `json:"worker_token"`
 				}
 				_ = json.NewDecoder(resp.Body).Decode(&statusResp)
@@ -212,7 +215,11 @@ func BootstrapFromRemote(ctx context.Context, boot BootstrapConfig) (*Config, er
 
 				switch statusResp.Status {
 				case "approved":
+					if statusResp.WorkerID == "" || statusResp.WorkerToken == "" {
+						return errors.New("pairing approval response is missing worker_id or worker_token")
+					}
 					fmt.Printf("\nWorker approved! Token received.\n")
+					st.WorkerID = statusResp.WorkerID
 					st.WorkerToken = statusResp.WorkerToken
 					return writeBootstrapState(statePath, st)
 				case "rejected":
@@ -260,6 +267,8 @@ func buildConfigFromBootstrap(st bootstrapState, boot BootstrapConfig) *Config {
 		StateDir:          boot.StateDir,
 		LogRoot:           boot.LogRoot,
 		Labels:            boot.Labels,
+		EnvPassthrough:    boot.EnvPassthrough,
+		Runtimes:          boot.Runtimes,
 	}
 }
 

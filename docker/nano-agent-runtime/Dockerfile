@@ -1,14 +1,15 @@
-FROM golang:1.24-alpine AS build
+FROM golang:1.25-alpine AS build
 ARG GOPROXY=https://goproxy.cn,direct
 ENV GOPROXY=${GOPROXY}
 
 WORKDIR /src/nano-cloud
 COPY nano-cloud/go.mod nano-cloud/go.sum ./
-RUN apk add --no-cache git openssh-client && \
-    git config --global url."ssh://git@github.com/".insteadOf "https://github.com/"
-RUN --mount=type=ssh go mod download
+COPY nano-agent/go.mod nano-agent/go.sum /src/nano-agent/
+RUN apk add --no-cache git
+RUN go mod download
 
 COPY nano-cloud ./
+COPY nano-agent /src/nano-agent
 RUN CGO_ENABLED=0 go build -o /out/runtime-nano-agent ./cmd/runtime-nano-agent
 
 FROM alpine:3.20

@@ -14,8 +14,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/nano-harness/nano-cloud/pkg/worker"
 	_ "github.com/joho/godotenv/autoload"
+	"github.com/nano-harness/nano-cloud/pkg/worker"
 	"github.com/sirupsen/logrus"
 	"gopkg.in/yaml.v2"
 )
@@ -159,6 +159,8 @@ func main() {
 			boot.LogRoot = cfg.LogRoot
 			boot.Labels = cfg.Labels
 			boot.WorkerID = cfg.WorkerID
+			boot.EnvPassthrough = cfg.EnvPassthrough
+			boot.Runtimes = cfg.Runtimes
 		}
 		if actualRelayURL != "" {
 			boot.RelayURL = actualRelayURL

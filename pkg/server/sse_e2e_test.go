@@ -369,6 +369,9 @@ func pairWorkerAndResolveID(t *testing.T, gatewayURL string, token string) (stri
 	if approvedOut.WorkerToken == "" {
 		t.Fatalf("expected worker token after approve")
 	}
+	if approvedOut.WorkerID == "" {
+		t.Fatalf("expected worker id after approve")
+	}
 
 	// Resolve worker ID via admin list workers API
 	listReq, err := http.NewRequest(http.MethodGet, gatewayURL+"/v1/admin/workers", nil)

@@ -78,6 +78,9 @@ func TestPairingApproveByShortCodeFlow(t *testing.T) {
 	if pollOut.Status != PairingStatusApproved || strings.TrimSpace(pollOut.WorkerToken) == "" {
 		t.Fatalf("expected approved with worker_token")
 	}
+	if strings.TrimSpace(pollOut.WorkerID) == "" {
+		t.Fatalf("expected approved response to include worker_id")
+	}
 }
 
 func TestConsoleApproveByCodePrefill(t *testing.T) {

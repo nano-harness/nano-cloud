@@ -19,17 +19,19 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/nano-harness/nano-cloud/pkg/worker/runtime"
 	runtimev1 "github.com/nano-harness/nano-cloud/proto/runtime/v1"
-	"github.com/gorilla/websocket"
 	"github.com/sirupsen/logrus"
 	"google.golang.org/protobuf/proto"
 )
 
 const (
-	writeWait  = 10 * time.Second
-	pongWait   = 60 * time.Second
-	pingPeriod = (pongWait * 9) / 10
+	writeWait         = 10 * time.Second
+	pongWait          = 60 * time.Second
+	pingPeriod        = (pongWait * 9) / 10
+	defaultRunTimeout = 5 * time.Minute
+	cleanupTimeout    = 5 * time.Second
 )
 
 type Worker struct { //nolint:revive
@@ -46,14 +48,15 @@ type Worker struct { //nolint:revive
 }
 
 type runState struct {
-	streamID string
-	cancel   context.CancelFunc
-	done     atomic.Bool
-	proc     *DockerProcess
-	netProc  *DockerProcess
-	netName  string
-	logs     *DockerLogStream
-	cmd      *exec.Cmd
+	streamID    string
+	cancel      context.CancelFunc
+	done        atomic.Bool
+	cleanupOnce sync.Once
+	proc        *DockerProcess
+	netProc     *DockerProcess
+	netName     string
+	logs        *DockerLogStream
+	cmd         *exec.Cmd
 }
 
 func redactSensitive(s string) string {
@@ -398,42 +401,71 @@ func (w *Worker) handleCancel(streamID string, reason string) {
 	if rs.cancel != nil {
 		rs.cancel()
 	}
-	if rs.logs != nil {
-		_ = rs.logs.Stop()
-	}
-	if rs.proc != nil {
-		_ = rs.proc.Stop(context.Background())
-		target := rs.proc.ContainerID
-		if target == "" {
-			target = rs.proc.Container
-		}
-		_ = DockerRemove(context.Background(), target)
-	}
-	if rs.netProc != nil {
-		_ = rs.netProc.Stop(context.Background())
-		target := rs.netProc.ContainerID
-		if target == "" {
-			target = rs.netProc.Container
-		}
-		_ = DockerRemove(context.Background(), target)
-	}
-	if rs.netName != "" {
-		_ = DockerNetworkRemove(context.Background(), rs.netName)
-	}
-	if rs.cmd != nil && rs.cmd.Process != nil {
-		_ = rs.cmd.Process.Kill()
-	}
+	w.cleanupRun(rs)
 	_ = w.sendStatus(streamID, "cancelled", reason)
 	_ = w.sendCompleted(streamID, false, 137, `{"reason":"cancelled"}`)
 }
 
+func (w *Worker) cleanupRun(rs *runState) {
+	rs.cleanupOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+		defer cancel()
+
+		w.mu.Lock()
+		logs := rs.logs
+		proc := rs.proc
+		netProc := rs.netProc
+		netName := rs.netName
+		cmd := rs.cmd
+		w.mu.Unlock()
+
+		if logs != nil {
+			_ = logs.Stop()
+		}
+		_ = killExecCommand(cmd)
+		for _, process := range []*DockerProcess{proc, netProc} {
+			if process == nil {
+				continue
+			}
+			_ = process.Stop(ctx)
+			target := process.ContainerID
+			if target == "" {
+				target = process.Container
+			}
+			_ = DockerRemove(ctx, target)
+		}
+		if netName != "" {
+			_ = DockerNetworkRemove(ctx, netName)
+		}
+	})
+}
+
+func (w *Worker) trackDockerLogs(rs *runState, ctx context.Context, container string, onLine func(bool, string)) {
+	logs, _ := DockerLogsFollow(ctx, container, onLine)
+	w.mu.Lock()
+	rs.logs = logs
+	w.mu.Unlock()
+}
+
 func (w *Worker) handleRunRequest(parent context.Context, streamID string, req *runtimev1.RunRequest) {
-	ctx, cancel := context.WithCancel(parent)
+	timeout := defaultRunTimeout
+	if policy := req.GetPolicy(); policy != nil && policy.TimeoutSeconds > 0 {
+		timeout = time.Duration(policy.TimeoutSeconds) * time.Second
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
 	rs := &runState{streamID: streamID, cancel: cancel}
 	w.mu.Lock()
 	w.runs[streamID] = rs
 	w.mu.Unlock()
 	defer func() {
+		if ctx.Err() != nil {
+			w.cleanupRun(rs)
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) && rs.done.CompareAndSwap(false, true) {
+			_ = w.sendError(streamID, "RUN_TIMEOUT", fmt.Sprintf("run exceeded %s", timeout), "")
+			_ = w.sendCompleted(streamID, false, 124, `{"reason":"timeout"}`)
+		}
 		w.mu.Lock()
 		delete(w.runs, streamID)
 		w.mu.Unlock()
@@ -588,6 +620,7 @@ func (w *Worker) handleRunRequest(parent context.Context, streamID string, req *
 		}
 
 		localCmd := exec.CommandContext(ctx, cmd[0], cmd[1:]...)
+		prepareExecCommand(localCmd)
 		localCmd.Dir = workspaceDir
 		localCmd.Env = append([]string(nil), os.Environ()...)
 		for k, v := range env {
@@ -622,7 +655,9 @@ func (w *Worker) handleRunRequest(parent context.Context, streamID string, req *
 			}
 			return
 		}
+		w.mu.Lock()
 		rs.cmd = localCmd
+		w.mu.Unlock()
 
 		_ = w.sendStatus(streamID, "running", "exec")
 
@@ -644,10 +679,22 @@ func (w *Worker) handleRunRequest(parent context.Context, streamID string, req *
 				_ = w.sendError(streamID, "STDERR", fmt.Sprintf("scan failed: %v", err), "")
 			}
 		}
-		go scan(stdout, false)
-		go scan(stderr, true)
+		var scanWG sync.WaitGroup
+		scanWG.Add(2)
+		go func() {
+			defer scanWG.Done()
+			scan(stdout, false)
+		}()
+		go func() {
+			defer scanWG.Done()
+			scan(stderr, true)
+		}()
 
 		err = localCmd.Wait()
+		scanWG.Wait()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return
+		}
 		exitCode := 0
 		if localCmd.ProcessState != nil {
 			exitCode = localCmd.ProcessState.ExitCode()
@@ -699,7 +746,9 @@ func (w *Worker) handleRunRequest(parent context.Context, streamID string, req *
 			}
 			return
 		}
+		w.mu.Lock()
 		rs.netName = netName
+		w.mu.Unlock()
 
 		allowlistHostPath := filepath.Join(workspaceDir, ".nano-allowlist.json")
 		allowlistMountPath := allowlistHostPath
@@ -740,8 +789,10 @@ func (w *Worker) handleRunRequest(parent context.Context, streamID string, req *
 				"--network-alias", proxyAlias,
 			},
 		})
+		w.mu.Lock()
 		rs.netProc = proxyProc
-		if err != nil || rs.netProc == nil {
+		w.mu.Unlock()
+		if err != nil || proxyProc == nil {
 			msg := "docker run returned nil"
 			if err != nil {
 				msg = err.Error()
@@ -786,8 +837,10 @@ func (w *Worker) handleRunRequest(parent context.Context, streamID string, req *
 			Remove:    false,
 			ExtraArgs: extraArgs,
 		})
+		w.mu.Lock()
 		rs.proc = proc
-		if err != nil || rs.proc == nil {
+		w.mu.Unlock()
+		if err != nil || proc == nil {
 			if ctx.Err() != nil || rs.done.Load() || errors.Is(err, context.Canceled) {
 				return
 			}
@@ -810,7 +863,7 @@ func (w *Worker) handleRunRequest(parent context.Context, streamID string, req *
 		policyStdoutFiles, policyStderrFiles := openLogFiles(workspaceDir, logDir)
 		defer closeLogFiles(policyStdoutFiles)
 		defer closeLogFiles(policyStderrFiles)
-		rs.logs, _ = DockerLogsFollow(ctx, containerName, func(isStderr bool, line string) {
+		w.trackDockerLogs(rs, ctx, containerName, func(isStderr bool, line string) {
 			if isStderr {
 				writeToLogFiles(policyStderrFiles, redactSensitive(line)+"\n")
 				_ = w.sendError(streamID, "STDERR", redactSensitive(line), "")
@@ -834,7 +887,7 @@ func (w *Worker) handleRunRequest(parent context.Context, streamID string, req *
 			return
 		}
 		_ = DockerRemove(context.Background(), containerName)
-		if rs.netProc != nil {
+		if proxyProc != nil {
 			_ = DockerRemove(context.Background(), proxyName)
 		}
 		_ = DockerNetworkRemove(context.Background(), netName)
@@ -859,8 +912,10 @@ func (w *Worker) handleRunRequest(parent context.Context, streamID string, req *
 		Remove:    false,
 		ExtraArgs: extraArgs,
 	})
+	w.mu.Lock()
 	rs.proc = proc
-	if err != nil || rs.proc == nil {
+	w.mu.Unlock()
+	if err != nil || proc == nil {
 		if ctx.Err() != nil || rs.done.Load() || errors.Is(err, context.Canceled) {
 			return
 		}
@@ -881,7 +936,7 @@ func (w *Worker) handleRunRequest(parent context.Context, streamID string, req *
 	stdoutLogFiles, stderrLogFiles := openLogFiles(workspaceDir, logDir)
 	defer closeLogFiles(stdoutLogFiles)
 	defer closeLogFiles(stderrLogFiles)
-	rs.logs, _ = DockerLogsFollow(ctx, containerName, func(isStderr bool, line string) {
+	w.trackDockerLogs(rs, ctx, containerName, func(isStderr bool, line string) {
 		if isStderr {
 			writeToLogFiles(stderrLogFiles, redactSensitive(line)+"\n")
 			_ = w.sendError(streamID, "STDERR", redactSensitive(line), "")

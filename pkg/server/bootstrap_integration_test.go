@@ -9,12 +9,13 @@ import (
 	"time"
 
 	"github.com/nano-harness/nano-cloud/pkg/worker"
+	runtimev1 "github.com/nano-harness/nano-cloud/proto/runtime/v1"
 	"github.com/sirupsen/logrus"
 )
 
 func TestBootstrapFromRemote_PairingFlow(t *testing.T) {
 	storeDir := t.TempDir()
-	srv := NewGatewayServerWithLogger(":0", "", storeDir, logrus.New())
+	srv := NewGatewayServerWithLogger(":0", "dev-token", storeDir, logrus.New())
 	ts := httptest.NewServer(srv.router)
 	defer ts.Close()
 
@@ -24,16 +25,27 @@ func TestBootstrapFromRemote_PairingFlow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	t.Setenv("NANO_CLOUD_BOOTSTRAP_TEST", "first-env")
+	runtimes := map[string]worker.RuntimeConfig{
+		"nano_agent": {
+			Runner:  "exec",
+			Image:   "unused-for-exec",
+			Command: []string{"/bin/sh", "-c", `printf '%s:%s' "$PROMPT" "$NANO_CLOUD_BOOTSTRAP_TEST"`},
+		},
+	}
+
 	// Run bootstrap in a goroutine because it blocks waiting for approval
 	errCh := make(chan error, 1)
 	cfgCh := make(chan *worker.Config, 1)
 
 	go func() {
 		cfg, err := worker.BootstrapFromRemote(ctx, worker.BootstrapConfig{
-			RelayURL:      wsURL,
-			StateDir:      stateDir,
-			WorkspaceRoot: filepath.Join(stateDir, "workspaces"),
-			Labels:        []string{"docker-desktop"},
+			RelayURL:       wsURL,
+			StateDir:       stateDir,
+			WorkspaceRoot:  filepath.Join(stateDir, "workspaces"),
+			Labels:         []string{"docker-desktop"},
+			EnvPassthrough: []string{"NANO_CLOUD_BOOTSTRAP_TEST"},
+			Runtimes:       runtimes,
 		})
 		if err != nil {
 			errCh <- err
@@ -74,11 +86,64 @@ func TestBootstrapFromRemote_PairingFlow(t *testing.T) {
 		if cfg.Token == "" {
 			t.Fatalf("expected worker token")
 		}
+		if cfg.WorkerID == "" {
+			t.Fatalf("expected server-assigned worker id")
+		}
+		if len(cfg.Runtimes) != 1 || len(cfg.EnvPassthrough) != 1 {
+			t.Fatalf("bootstrap dropped runtime configuration: %+v", cfg)
+		}
+
+		workerCtx, stopWorker := context.WithCancel(ctx)
+		defer stopWorker()
+		workerErr := make(chan error, 1)
+		go func() {
+			workerErr <- worker.New(cfg).Start(workerCtx)
+		}()
+
+		deadline = time.Now().Add(5 * time.Second)
+		for {
+			srv.mu.RLock()
+			session := srv.workers[cfg.WorkerID]
+			srv.mu.RUnlock()
+			if session != nil {
+				if len(session.Hello.SupportedRuntimes) != 1 || session.Hello.SupportedRuntimes[0] != runtimev1.Runtime_RUNTIME_NANO_AGENT {
+					t.Fatalf("hello runtimes = %v", session.Hello.SupportedRuntimes)
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timeout waiting for worker hello")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+
+		runID := createQueuedRun(t, ts.URL, "dev-token", cfg.WorkerID, "first-run")
+		events, err := collectRunEvents(ctx, ts.URL, "dev-token", runID)
+		if err != nil {
+			t.Fatalf("collect first run events: %v", err)
+		}
+		var output strings.Builder
+		completed := false
+		for _, envelope := range events {
+			event := envelope.GetRunEvent()
+			if event.GetAssistantDelta() != nil {
+				output.WriteString(event.GetAssistantDelta().Text)
+			}
+			if event.GetCompleted() != nil {
+				completed = event.GetCompleted().Success
+			}
+		}
+		if output.String() != "first-run:first-env\n" || !completed {
+			t.Fatalf("first run output=%q completed=%t", output.String(), completed)
+		}
+
 		// Verify resume capability
 		cfg2, err := worker.BootstrapFromRemote(ctx, worker.BootstrapConfig{
-			RelayURL:      wsURL,
-			StateDir:      stateDir,
-			WorkspaceRoot: cfg.WorkspaceRoot,
+			RelayURL:       wsURL,
+			StateDir:       stateDir,
+			WorkspaceRoot:  cfg.WorkspaceRoot,
+			EnvPassthrough: cfg.EnvPassthrough,
+			Runtimes:       cfg.Runtimes,
 		})
 		if err != nil {
 			t.Fatalf("BootstrapFromRemote (resume): %v", err)

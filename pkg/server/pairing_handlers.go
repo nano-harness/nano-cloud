@@ -24,6 +24,7 @@ type pairingStartResponse struct {
 
 type pairingStatusResponse struct {
 	Status      string `json:"status"`
+	WorkerID    string `json:"worker_id,omitempty"`
 	WorkerToken string `json:"worker_token,omitempty"`
 }
 
@@ -72,9 +73,20 @@ func (s *GatewayServer) handleWorkerPairingStatus(w http.ResponseWriter, r *http
 		return
 	}
 
+	workerID := ""
+	if status == PairingStatusApproved && token != "" {
+		workerID, err = s.configStore.ValidateWorkerToken(token)
+		if err != nil {
+			s.logger.WithError(err).Error("failed to resolve approved worker")
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(pairingStatusResponse{
 		Status:      status,
+		WorkerID:    workerID,
 		WorkerToken: token,
 	})
 }

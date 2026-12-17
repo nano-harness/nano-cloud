@@ -77,6 +77,10 @@ func TestBuildConfigFromBootstrap(t *testing.T) {
 		StateDir:          "/tmp/state",
 		LogRoot:           "/tmp/logs",
 		Labels:            []string{"gpu", "fast"},
+		EnvPassthrough:    []string{"OPENAI_API_KEY"},
+		Runtimes: map[string]RuntimeConfig{
+			"nano_agent": {Runner: "exec", Image: "runtime", Command: []string{"agent"}},
+		},
 	}
 
 	cfg := buildConfigFromBootstrap(st, boot)
@@ -100,5 +104,11 @@ func TestBuildConfigFromBootstrap(t *testing.T) {
 	}
 	if len(cfg.Labels) != 2 || cfg.Labels[0] != "gpu" || cfg.Labels[1] != "fast" {
 		t.Fatalf("Labels mismatch: got=%v", cfg.Labels)
+	}
+	if len(cfg.EnvPassthrough) != 1 || cfg.EnvPassthrough[0] != "OPENAI_API_KEY" {
+		t.Fatalf("EnvPassthrough mismatch: got=%v", cfg.EnvPassthrough)
+	}
+	if cfg.Runtimes["nano_agent"].Runner != "exec" || cfg.Runtimes["nano_agent"].Command[0] != "agent" {
+		t.Fatalf("Runtimes mismatch: got=%v", cfg.Runtimes)
 	}
 }
